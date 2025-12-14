@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Auth App</title>
+  <style>
+    body { font-family: Arial; background:#f4f6f8; margin:0; }
+    .wrap { max-width: 420px; margin: 40px auto; }
+    .card { background:#fff; padding:20px; border-radius:10px; box-shadow: 0 4px 18px rgba(0,0,0,.08); }
+    input, button { width:100%; padding:10px; margin-top:10px; box-sizing:border-box; }
+    .row { display:flex; gap:10px; }
+    .row > * { flex:1; }
+    .err { background:#ffe8e8; color:#7a0000; padding:10px; border-radius:8px; margin-top:10px; display:none; }
+    .ok { background:#e8fff0; color:#0b5a25; padding:10px; border-radius:8px; margin-top:10px; display:none; }
+    a { color:#0b62d6; cursor:pointer; }
+    small { color:#666; }
+    img { max-width: 200px; display:block; margin: 10px auto; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div id="view"></div>
+  </div>
+</div>
+
+<script>
+  const API = "http://127.0.0.1:8000"; // backend
+  const view = document.getElementById("view");
+
+  function esc(s){ return (s||"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;"); }
+
+  function render(html){ view.innerHTML = html; }
+
+  function showMsg(type, text){
+    const box = document.querySelector(type === "err" ? "#err" : "#ok");
+    if(!box) return;
+    box.style.display = "block";
+    box.textContent = text;
+  }
+
+  async function api(path, method="GET", body=null){
+    const opts = { method, credentials:"include", headers:{} };
+    if(body){
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(API + path, opts);
+    const data = await r.json().catch(()=> ({}));
+    if(!r.ok){
+      throw new Error(data.detail || "Ошибка запроса");
+    }
+    return data;
+  }
+
+  function nav(){
+    const hash = location.hash || "#login";
+    if(hash === "#register") return pageRegister();
+    if(hash === "#totp") return pageTotp();
+    if(hash === "#dashboard") return pageDashboard();
+    return pageLogin();
+  }
+
+  // -------- Pages --------
+
+  function pageLogin(){
+    render(`
+      <h2>Вход</h2>
+      <div id="err" class="err"></div>
+      <div id="ok" class="ok"></div>
+
+      <input id="u" placeholder="Username" />
+      <input id="p" type="password" placeholder="Password" />
+      <button id="btn">Login</button>
+
+      <hr/>
+      <button id="google">Login with Google (SSO)</button>
+
+      <p><a href="#register">Создать аккаунт</a></p>
+      <small>JWT хранится в HttpOnly cookie, фронтенд его не видит.</small>
+    `);
+
+    document.getElementById("btn").onclick = async () => {
+      try{
+        const username = document.getElementById("u").value.trim();
+        const password = document.getElementById("p").value;
+        const res = await api("/api/login", "POST", {username, password});
+        if(res.next === "totp"){
+          sessionStorage.setItem("pending_user", username);
+          location.hash = "#totp";
+        } else {
+          location.hash = "#dashboard";
+        }
+      } catch(e){
+        showMsg("err", e.message);
+      }
+    };
+
+    document.getElementById("google").onclick = () => {
+      // редирект на backend SSO
+      window.location.href = API + "/api/sso/google";
+    };
+  }
+
+  function pageRegister(){
+    render(`
+      <h2>Регистрация</h2>
+      <div id="err" class="err"></div>
+      <div id="ok" class="ok"></div>
+
+      <input id="u" placeholder="Username (>=3)" />
+      <input id="p" type="password" placeholder="Password (>=8)" />
+      <button id="btn">Create</button>
+
+      <div id="qrbox" style="display:none">
+        <h3 style="text-align:center">2FA (TOTP)</h3>
+        <img id="qr" alt="QR"/>
+        <small>Secret: <span id="sec"></span></small>
+        <p><a href="#login">Перейти к входу</a></p>
+      </div>
+
+      <p><a href="#login">Назад</a></p>
+    `);
+
+    document.getElementById("btn").onclick = async () => {
+      try{
+        const username = document.getElementById("u").value.trim();
+        const password = document.getElementById("p").value;
+        const res = await api("/api/register", "POST", {username, password});
+
+        // QR через публичный генератор
+        const qrUrl = "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=" + encodeURIComponent(res.otpauth_uri);
+        document.getElementById("qr").src = qrUrl;
+        document.getElementById("sec").textContent = res.totp_secret;
+        document.getElementById("qrbox").style.display = "block";
+        showMsg("ok", "Аккаунт создан. Отсканируй QR в Authenticator.");
+      } catch(e){
+        showMsg("err", e.message);
+      }
+    };
+  }
+
+  function pageTotp(){
+    const pending = sessionStorage.getItem("pending_user") || "";
+    render(`
+      <h2>Подтверждение OTP</h2>
+      <div id="err" class="err"></div>
+      <div id="ok" class="ok"></div>
+
+      <p>Пользователь: <b>${esc(pending)}</b></p>
+      <input id="c" placeholder="123456" />
+      <button id="btn">Verify</button>
+      <p><a href="#login">Назад</a></p>
+    `);
+
+    document.getElementById("btn").onclick = async () => {
+      try{
+        const code = document.getElementById("c").value.trim();
+        const username = pending;
+        await api("/api/totp", "POST", {username, code});
+        sessionStorage.removeItem("pending_user");
+        location.hash = "#dashboard";
+      } catch(e){
+        showMsg("err", e.message);
+      }
+    };
+  }
+
+  async function pageDashboard(){
+    render(`
+      <h2>Личный кабинет</h2>
+      <div id="err" class="err"></div>
+      <div id="ok" class="ok"></div>
+      <div id="me"></div>
+      <button id="logout">Logout</button>
+    `);
+
+    try{
+      const me = await api("/api/me");
+      document.getElementById("me").innerHTML = `
+        <p><b>username:</b> ${esc(me.username)}</p>
+        <p><b>email:</b> ${esc(me.email || "-")}</p>
+        <p><b>sso:</b> ${esc(me.sso_provider || "-")}</p>
+      `;
+    } catch(e){
+      showMsg("err", e.message);
+      // если не авторизован — на логин
+      location.hash = "#login";
+      return;
+    }
+
+    document.getElementById("logout").onclick = async () => {
+      try{
+        await api("/api/logout", "POST");
+        location.hash = "#login";
+      } catch(e){
+        showMsg("err", e.message);
+      }
+    };
+  }
+
+  window.addEventListener("hashchange", nav);
+  nav();
+</script>
+</body>
+</html>
